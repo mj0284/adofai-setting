@@ -57,6 +57,13 @@ namespace AdofaiModInstaller
         [STAThread]
         static void Main(string[] args)
         {
+            // 260자 넘는 경로 허용 (.NET 4.6.2+). 맵 경로가 길어도 \\?\ 접두사로 풀 수 있게 합니다.
+            try
+            {
+                AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+                AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
+            }
+            catch { }
             // 숨은 옵션: --silent <얼불춤 폴더> <로그 파일> [--docs <문서 폴더>] [--source <릴리스 파일 폴더>] [--no-maps]
             //  → 창 없이 전체 설치 (테스트/고급 사용자용)
             if (args.Length >= 3 && args[0] == "--silent")
@@ -486,7 +493,7 @@ namespace AdofaiModInstaller
             Directory.CreateDirectory(docs);
             string fullDocs = Path.GetFullPath(docs).TrimEnd('\\') + "\\";
             Log("맵 설치 → " + Path.Combine(docs, MapsFolderName) + " (" + parts.Count + "개 파일, " + FormatMB(parts.Sum(p => p.Size)) + ")");
-            int files = 0;
+            int files = 0, bad = 0;
             for (int i = 0; i < parts.Count; i++)
             {
                 string tag = "[맵 " + (i + 1) + "/" + parts.Count + "] ";
@@ -498,13 +505,22 @@ namespace AdofaiModInstaller
                     {
                         var e = list[k];
                         string name = e.FullName.Replace('\\', '/');
-                        string dst = Path.GetFullPath(Path.Combine(docs, name.Replace('/', '\\')));
-                        if (!dst.StartsWith(fullDocs, StringComparison.OrdinalIgnoreCase)) continue; // zip 경로 탈출 방지
-                        if (name.EndsWith("/")) { Directory.CreateDirectory(dst); continue; }
-                        Directory.CreateDirectory(Path.GetDirectoryName(dst));
-                        if (File.Exists(dst)) File.SetAttributes(dst, FileAttributes.Normal);
-                        e.ExtractToFile(dst, true);
-                        files++;
+                        try
+                        {
+                            string dst = Path.GetFullPath(Path.Combine(docs, name.Replace('/', '\\')));
+                            if (!dst.StartsWith(fullDocs, StringComparison.OrdinalIgnoreCase)) continue; // zip 경로 탈출 방지
+                            if (name.EndsWith("/")) { Directory.CreateDirectory(LongPath(dst)); continue; }
+                            Directory.CreateDirectory(LongPath(Path.GetDirectoryName(dst)));
+                            string ldst = LongPath(dst);
+                            if (File.Exists(ldst)) File.SetAttributes(ldst, FileAttributes.Normal);
+                            e.ExtractToFile(ldst, true);
+                            files++;
+                        }
+                        catch (Exception ex)
+                        {
+                            // 파일 하나가 실패해도 나머지 맵은 계속 설치
+                            if (++bad <= 20) Log("  ✖ " + name + " : " + ex.Message);
+                        }
                         if (k % 20 == 0 || k == list.Count - 1)
                             SetStep(tag + "압축 푸는 중  " + (k + 1) + " / " + list.Count, k + 1, list.Count);
                     }
@@ -513,6 +529,14 @@ namespace AdofaiModInstaller
                 Log("  " + tag + parts[i].Name + " 완료");
             }
             Log("  맵 파일 " + files + "개 설치");
+            if (bad > 0) throw new Exception("맵 파일 " + bad + "개를 풀지 못했습니다");
+        }
+
+        // MAX_PATH(260) 가까이 되는 경로는 \\?\ 접두사를 붙여 Windows 경로 길이 제한을 피합니다.
+        static string LongPath(string p)
+        {
+            if (p.Length < 240 || p.StartsWith(@"\\")) return p;
+            return @"\\?\" + p;
         }
 
         // payload.zip 은 exe 파일 끝에 덧붙여 있습니다 (크기 제한 없이 수 GB 까지 가능).
