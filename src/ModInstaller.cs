@@ -64,6 +64,10 @@ namespace AdofaiModInstaller
                 AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
             }
             catch { }
+            // 동시 다운로드: .NET 기본값은 한 사이트에 연결 2개뿐이라 늘려 줌
+            ServicePointManager.DefaultConnectionLimit = 64;
+            ServicePointManager.Expect100Continue = false;
+            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
             // 숨은 옵션: --silent <얼불춤 폴더> <로그 파일> [--docs <문서 폴더>] [--source <릴리스 파일 폴더>] [--no-maps]
             //  → 창 없이 전체 설치 (테스트/고급 사용자용)
             if (args.Length >= 3 && args[0] == "--silent")
@@ -350,7 +354,10 @@ namespace AdofaiModInstaller
             if (!needMods) return;
             var mods = remoteFiles.FirstOrDefault(f => f.Name.Equals("mods.zip", StringComparison.OrdinalIgnoreCase));
             if (mods == null) throw new Exception("릴리스에 mods.zip 이 없습니다");
-            modsZipPath = GetAsset(mods, "모드 데이터(mods.zip) 받는 중");
+            modsZipPath = GetAsset(mods, delegate (long d, double mbps)
+            {
+                SetStep("모드 데이터(mods.zip) 받는 중  " + FormatMB(d) + " / " + FormatMB(mods.Size) + "  (" + mbps.ToString("0.0") + " MB/s)", d, mods.Size);
+            });
         }
 
         static string DocsDir()
@@ -405,69 +412,135 @@ namespace AdofaiModInstaller
             return d;
         }
 
-        // 릴리스 파일의 로컬 경로를 돌려줍니다 (필요하면 진행률·속도를 표시하며 내려받음, 3번까지 재시도)
-        string GetAsset(RemoteFile f, string step)
+        // 릴리스 파일의 로컬 경로를 돌려줍니다 (필요하면 내려받음, 3번까지 재시도)
+        // report(받은 바이트, MB/s) 는 다운로드 중 0.25초마다 불립니다.
+        string GetAsset(RemoteFile f, Action<long, double> report)
         {
             if (Program.LocalSource != null) return Path.Combine(Program.LocalSource, f.Name);
             string dest = Path.Combine(CacheDir(), f.Name);
             if (File.Exists(dest) && new FileInfo(dest).Length == f.Size) return dest;
             Exception last = null;
-            for (int attempt = 1; attempt <= 3; attempt++)
+            for (int attempt = 1; attempt <= 3 && !abortDownloads; attempt++)
             {
                 try
                 {
-                    Download(ReleaseBase + Uri.EscapeDataString(f.Name), dest, f.Size, step);
+                    Download(ReleaseBase + Uri.EscapeDataString(f.Name), dest, f.Size, report);
                     return dest;
                 }
                 catch (Exception ex)
                 {
                     last = ex;
+                    if (abortDownloads) break;
                     Log("  " + f.Name + " 다운로드 실패 (" + attempt + "/3): " + ex.Message);
                     Thread.Sleep(2000);
                 }
             }
-            throw new Exception(f.Name + " 을(를) 받지 못했습니다: " + last.Message);
+            throw new Exception(f.Name + " 을(를) 받지 못했습니다: " + (last != null ? last.Message : "취소됨"));
         }
 
-        void Download(string url, string dest, long expected, string step)
+        // GitHub 는 연결 하나당 속도가 제한되므로, 파일을 8MB 조각으로 나눠 8개 연결로 동시에 받습니다.
+        const int DownloadConnections = 8;
+        const long ChunkSize = 8L << 20;
+        volatile bool abortDownloads;
+
+        // github.com/.../download/파일 → 실제 CDN 주소 (서명된 주소라 몇 분 뒤 만료됨)
+        static string ResolveUrl(string url)
         {
-            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
-            string tmp = dest + ".part";
             var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "HEAD";
             req.UserAgent = "AdofaiSetting";
             req.AllowAutoRedirect = true;
             req.Timeout = 30000;
-            req.ReadWriteTimeout = 60000;
-            using (var resp = (HttpWebResponse)req.GetResponse())
-            using (var s = resp.GetResponseStream())
-            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
+            using (var resp = (HttpWebResponse)req.GetResponse()) return resp.ResponseUri.AbsoluteUri;
+        }
+
+        void Download(string url, string dest, long size, Action<long, double> report)
+        {
+            if (size <= 0) throw new Exception("파일 크기를 알 수 없습니다");
+            string tmp = dest + ".part";
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) fs.SetLength(size);
+            string cdn = ResolveUrl(url);
+            object urlLock = new object();
+            long next = 0, done = 0;
+            Exception error = null;
+            int workers = (int)Math.Max(1, Math.Min(DownloadConnections, (size + ChunkSize - 1) / ChunkSize));
+            var threads = new Thread[workers];
+            for (int w = 0; w < workers; w++)
             {
-                long total = resp.ContentLength > 0 ? resp.ContentLength : expected;
-                long done = 0, lastReport = -1000;
-                var buf = new byte[1 << 20];
-                var sw = Stopwatch.StartNew();
-                int n;
-                while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                threads[w] = new Thread(delegate ()
                 {
-                    fs.Write(buf, 0, n);
-                    done += n;
-                    long ms = sw.ElapsedMilliseconds;
-                    if (ms - lastReport >= 250)
+                    var buf = new byte[1 << 18];
+                    try
                     {
-                        lastReport = ms;
-                        double mbps = done / (1024.0 * 1024.0) / Math.Max(0.001, sw.Elapsed.TotalSeconds);
-                        SetStep(step + "  " + FormatMB(done) + " / " + FormatMB(total) + "  (" + mbps.ToString("0.0") + " MB/s)", done, total);
+                        using (var fs = new FileStream(tmp, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 1 << 16))
+                        {
+                            while (error == null && !abortDownloads)
+                            {
+                                long start = Interlocked.Add(ref next, ChunkSize) - ChunkSize;
+                                if (start >= size) break;
+                                long end = Math.Min(size, start + ChunkSize) - 1;
+                                long pos = start;
+                                for (int attempt = 1; pos <= end; attempt++)
+                                {
+                                    if (error != null || abortDownloads) return;
+                                    try
+                                    {
+                                        string u;
+                                        lock (urlLock) u = cdn;
+                                        var req = (HttpWebRequest)WebRequest.Create(u);
+                                        req.UserAgent = "AdofaiSetting";
+                                        req.Timeout = 30000;
+                                        req.ReadWriteTimeout = 30000;
+                                        req.AddRange(pos, end);
+                                        using (var resp = (HttpWebResponse)req.GetResponse())
+                                        {
+                                            if (resp.StatusCode != HttpStatusCode.PartialContent)
+                                                throw new Exception("서버가 나눠 받기를 지원하지 않습니다 (" + (int)resp.StatusCode + ")");
+                                            using (var s = resp.GetResponseStream())
+                                            {
+                                                fs.Position = pos;
+                                                int n;
+                                                while (pos <= end && (n = s.Read(buf, 0, (int)Math.Min(buf.Length, end - pos + 1))) > 0)
+                                                {
+                                                    fs.Write(buf, 0, n);
+                                                    pos += n;
+                                                    Interlocked.Add(ref done, n);
+                                                }
+                                            }
+                                        }
+                                        if (pos <= end) throw new IOException("연결이 중간에 끊겼습니다");
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        if (attempt >= 6) { Interlocked.CompareExchange(ref error, ex, null); return; }
+                                        Thread.Sleep(1000 * attempt);
+                                        // 만료됐을 수 있으니 CDN 주소를 새로 받아 이어서 받기
+                                        try { string fresh = ResolveUrl(url); lock (urlLock) cdn = fresh; } catch { }
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
+                    catch (Exception ex) { Interlocked.CompareExchange(ref error, ex, null); }
+                });
+                threads[w].IsBackground = true;
+                threads[w].Start();
             }
-            if (expected > 0 && new FileInfo(tmp).Length != expected)
-                throw new Exception("크기가 맞지 않습니다 (" + new FileInfo(tmp).Length + " / " + expected + ")");
+            var sw = Stopwatch.StartNew();
+            foreach (var t in threads)
+                while (!t.Join(250))
+                    report(Interlocked.Read(ref done), Interlocked.Read(ref done) / 1048576.0 / Math.Max(0.001, sw.Elapsed.TotalSeconds));
+            if (error != null) throw error;
+            if (abortDownloads) throw new Exception("취소됨");
+            if (Interlocked.Read(ref done) != size) throw new Exception("크기가 맞지 않습니다 (" + done + " / " + size + ")");
+            report(size, size / 1048576.0 / Math.Max(0.001, sw.Elapsed.TotalSeconds));
             if (File.Exists(dest)) File.Delete(dest);
             File.Move(tmp, dest);
         }
 
         void SetStep(string text, long done, long total)
         {
+            if (!IsHandleCreated) return; // --silent 모드
             if (InvokeRequired) { BeginInvoke(new Action<string, long, long>(SetStep), text, done, total); return; }
             stepLabel.Text = text;
             progress.Value = total > 0 ? (int)Math.Min(1000, done * 1000 / total) : 0;
@@ -494,10 +567,50 @@ namespace AdofaiModInstaller
             string fullDocs = Path.GetFullPath(docs).TrimEnd('\\') + "\\";
             Log("맵 설치 → " + Path.Combine(docs, MapsFolderName) + " (" + parts.Count + "개 파일, " + FormatMB(parts.Sum(p => p.Size)) + ")");
             int files = 0, bad = 0;
+
+            // 진행 표시: 다운로드(전체 맵 바이트)와 압축 해제를 함께 보여줍니다
+            long total = parts.Sum(p => p.Size);
+            var got = new long[parts.Count];
+            long exDone = 0;
+            double speed = 0;
+            bool downloading = false;
+            string exText = null;
+            object st = new object();
+            Action refresh = delegate
+            {
+                string text; long dl, ex;
+                lock (st)
+                {
+                    dl = got.Sum(); ex = exDone;
+                    var bits = new List<string>();
+                    if (downloading) bits.Add("맵 받는 중  " + FormatMB(dl) + " / " + FormatMB(total) + "  (" + speed.ToString("0.0") + " MB/s)");
+                    if (exText != null) bits.Add(exText);
+                    text = string.Join("   ·   ", bits.ToArray());
+                }
+                if (text.Length > 0) SetStep(text, dl + ex, total * 2);
+            };
+            Func<int, Task<string>> fetch = idx => Task.Factory.StartNew(delegate
+            {
+                lock (st) downloading = true;
+                try
+                {
+                    return GetAsset(parts[idx], delegate (long d, double mbps) { lock (st) { got[idx] = d; speed = mbps; } refresh(); });
+                }
+                finally { lock (st) { got[idx] = parts[idx].Size; downloading = false; } refresh(); }
+            }, TaskCreationOptions.LongRunning);
+
+            Task<string> pending = fetch(0);
+            try
+            {
             for (int i = 0; i < parts.Count; i++)
             {
                 string tag = "[맵 " + (i + 1) + "/" + parts.Count + "] ";
-                string path = GetAsset(parts[i], tag + parts[i].Name + " 받는 중");
+                string path;
+                try { path = pending.Result; }
+                catch (AggregateException ae) { throw ae.InnerException; }
+                // 이 파일을 푸는 동안 다음 파일을 미리 받아 둡니다
+                pending = i + 1 < parts.Count ? fetch(i + 1) : null;
+                long before = parts.Take(i).Sum(p => p.Size);
                 using (var zip = new ZipArchive(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16), ZipArchiveMode.Read))
                 {
                     var list = zip.Entries.ToList();
@@ -522,11 +635,30 @@ namespace AdofaiModInstaller
                             if (++bad <= 20) Log("  ✖ " + name + " : " + ex.Message);
                         }
                         if (k % 20 == 0 || k == list.Count - 1)
-                            SetStep(tag + "압축 푸는 중  " + (k + 1) + " / " + list.Count, k + 1, list.Count);
+                        {
+                            lock (st)
+                            {
+                                exText = tag + "압축 푸는 중  " + (k + 1) + " / " + list.Count;
+                                exDone = before + parts[i].Size * (k + 1) / list.Count;
+                            }
+                            refresh();
+                        }
                     }
                 }
+                lock (st) exText = null;
                 if (Program.LocalSource == null) { try { File.Delete(path); } catch { } }
                 Log("  " + tag + parts[i].Name + " 완료");
+            }
+            }
+            finally
+            {
+                // 중간에 실패하면 미리 받던 다운로드도 멈춤
+                if (pending != null && !pending.IsCompleted)
+                {
+                    abortDownloads = true;
+                    try { pending.Wait(); } catch { }
+                    abortDownloads = false;
+                }
             }
             Log("  맵 파일 " + files + "개 설치");
             if (bad > 0) throw new Exception("맵 파일 " + bad + "개를 풀지 못했습니다");
@@ -1260,12 +1392,22 @@ namespace AdofaiModInstaller
                 catch (Exception ex) { failed++; f.Log("  ✖ 맵 설치 오류: " + ex.Message); }
             }
             f.Log(failed == 0 ? "설치 완료!" : "실패 " + failed + "개");
-            return f.logBox.Text;
+            lock (f.logText) return f.logText.ToString();
         }
+
+        // 여러 스레드(동시 다운로드)에서 불러도 안전하게: 텍스트는 버퍼에 모으고, 창이 있으면 UI 스레드에서 표시
+        readonly StringBuilder logText = new StringBuilder();
 
         void Log(string s)
         {
-            if (InvokeRequired) { BeginInvoke(new Action<string>(Log), s); return; }
+            lock (logText) logText.AppendLine(s);
+            if (!IsHandleCreated) return; // --silent 모드 (창 없음)
+            if (InvokeRequired) { BeginInvoke(new Action<string>(AppendLogBox), s); return; }
+            AppendLogBox(s);
+        }
+
+        void AppendLogBox(string s)
+        {
             logBox.AppendText(s + Environment.NewLine);
         }
     }
