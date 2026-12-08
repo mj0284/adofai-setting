@@ -1249,6 +1249,83 @@ namespace AdofaiModInstaller
 
             int n = ExtractPrefix(zip, "Mods/" + mod.Folder + "/", target, keep, null);
             Log("  파일 " + n + "개");
+
+            // GitHub 릴리스에서 받는 모드: 내장 버전(내 설정 포함)을 깐 뒤, 더 새 버전이 있으면 덮어씀
+            string[] gh;
+            if (GitHubMods.TryGetValue(mod.Id, out gh))
+            {
+                try { InstallGitHubLatest(mod, gh[0], gh[1], target); }
+                catch (Exception ex) { Log("  GitHub 최신 버전 확인 실패(" + ex.Message + ") → 내장 버전 v" + mod.Version + " 사용"); }
+            }
+        }
+
+        // 설치할 때 GitHub 최신 릴리스를 확인하는 모드: Id → { 저장소, 릴리스 파일 이름 형식({0} = 버전) }
+        static readonly Dictionary<string, string[]> GitHubMods = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "TabeopMacro", new[] { "mj0284/Adofai-macro", "TabeopMacro-{0}.zip" } },
+        };
+
+        // github.com/<저장소>/releases/latest 가 넘겨주는 주소(.../releases/tag/v3.0.7)에서 태그를 읽습니다.
+        // GitHub API 가 아니라서 PC방처럼 IP 하나를 같이 써도 시간당 60회 제한에 걸리지 않습니다.
+        static string LatestTag(string repo)
+        {
+            var req = (HttpWebRequest)WebRequest.Create("https://github.com/" + repo + "/releases/latest");
+            req.Method = "HEAD";
+            req.AllowAutoRedirect = false;
+            req.UserAgent = "AdofaiSetting";
+            req.Timeout = 15000;
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            {
+                var m = Regex.Match(resp.Headers["Location"] ?? "", @"/releases/tag/([A-Za-z0-9._-]+)$");
+                if (!m.Success) throw new Exception("최신 릴리스를 찾지 못했습니다");
+                return m.Groups[1].Value;
+            }
+        }
+
+        void InstallGitHubLatest(ModEntry mod, string repo, string assetFormat, string target)
+        {
+            string tag = LatestTag(repo);
+            string ver = tag.TrimStart('v', 'V');
+            if (CompareVersion(ver, mod.Version) <= 0) { Log("  GitHub 최신 " + tag + " = 내장 버전"); return; }
+            Log("  GitHub 최신 " + tag + " 받는 중...");
+            byte[] data;
+            try
+            {
+                using (var wc = NewClient())
+                    data = wc.DownloadData("https://github.com/" + repo + "/releases/download/" + tag + "/" + Uri.EscapeDataString(string.Format(assetFormat, ver)));
+            }
+            catch (WebException)
+            {
+                // 릴리스 파일 이름 형식이 바뀐 경우: API 로 zip 파일을 찾음 (요청 수 제한이 있어 예비용)
+                string url;
+                using (var wc = NewClient())
+                {
+                    var m = Regex.Match(wc.DownloadString("https://api.github.com/repos/" + repo + "/releases/tags/" + tag),
+                        "\"browser_download_url\"\\s*:\\s*\"([^\"]+\\.zip)\"");
+                    if (!m.Success) throw new Exception("릴리스에 zip 파일이 없습니다");
+                    url = m.Groups[1].Value;
+                }
+                using (var wc = NewClient()) data = wc.DownloadData(url);
+            }
+            using (var zip = new ZipArchive(new MemoryStream(data), ZipArchiveMode.Read))
+            {
+                // zip 안에서 Info.json 이 있는 가장 얕은 폴더를 모드 루트로 봅니다
+                var info = zip.Entries
+                    .Where(e => Path.GetFileName(e.FullName).Equals("Info.json", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(e => e.FullName.Count(c => c == '/' || c == '\\'))
+                    .FirstOrDefault();
+                if (info == null) throw new Exception("zip 안에 Info.json 이 없습니다");
+                using (var r = new StreamReader(info.Open(), Encoding.UTF8))
+                {
+                    var pi = ParseInfo(r.ReadToEnd());
+                    if (pi == null || !pi.Id.Equals(mod.Id, StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("다른 모드의 파일입니다 (" + (pi == null ? "?" : pi.Id) + ")");
+                }
+                string root = info.FullName.Replace('\\', '/');
+                root = root.Substring(0, root.Length - Path.GetFileName(root).Length);
+                int n = ExtractPrefix(zip, root, target, true, null);
+                Log("  파일 " + n + "개 (GitHub " + tag + " 로 업데이트)");
+            }
         }
 
         void InstallJipperOnline(string target, bool keep)

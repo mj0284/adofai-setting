@@ -9,6 +9,7 @@
    서명 안 된 exe 라서 Windows 경고가 뜨면 **추가 정보 → 실행** 을 누르세요.
 3. 얼불춤 폴더가 맞는지 확인하고 **설치**
    - 모드 → 게임 폴더 (Doorstop · Unity Mod Manager · 필요한 모드(JALib 등) 자동 설치)
+   - 타법 매크로(TabeopMacro) → [mj0284/Adofai-macro](https://github.com/mj0284/Adofai-macro/releases) 최신 릴리스 (내장 버전보다 새 버전이 있으면 받아서 덮어씀)
    - 맵 → `문서\[ADOFAI CUSTOM]` (끝나면 폴더가 열립니다)
 4. 게임 실행 후 `Ctrl+F10` 으로 모드 매니저를 열 수 있습니다.
 

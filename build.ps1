@@ -88,6 +88,57 @@ function Add-Tree($z, [string]$src, [string]$prefix) {
     }
 }
 
+# ── GitHub 릴리스에서 가져오는 모드 ──
+# 로컬 폴더(개발용 소스·백업 포함) 대신 저장소의 최신 릴리스 zip 을 넣고, 내 설정 파일만 로컬에서 가져옵니다.
+# 설치기도 설치할 때 같은 저장소의 최신 릴리스를 확인해서 더 새 버전이면 덮어씁니다 (src/ModInstaller.cs 의 GitHubMods).
+# Info.json 의 Id → 저장소, 릴리스 파일 이름 형식 ({0} = 버전)
+$GitHubMods = @{
+    'TabeopMacro' = @('mj0284/Adofai-macro', 'TabeopMacro-{0}.zip')
+}
+
+function Get-LatestTag([string]$repo) {
+    # releases/latest 가 넘겨주는 주소(.../releases/tag/v1.2.3)에서 태그를 읽음 (API 요청 수 제한 없음)
+    $req = [Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
+    $req.Method = 'HEAD'; $req.AllowAutoRedirect = $false; $req.UserAgent = 'AdofaiSetting-build'
+    $resp = $req.GetResponse()
+    try { $loc = $resp.Headers['Location'] } finally { $resp.Close() }
+    if ($loc -notmatch '/releases/tag/([A-Za-z0-9._-]+)$') { throw "최신 릴리스를 찾지 못했습니다: $repo" }
+    return $Matches[1]
+}
+
+function Add-GitHubMod($z, $dir, [string]$repo, [string]$assetFormat) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+    $tag = Get-LatestTag $repo
+    $name = $assetFormat -f $tag.TrimStart('v', 'V')
+    $tmp = Join-Path $env:TEMP "adofai_gh_$PID.zip"
+    $wc = New-Object Net.WebClient
+    $wc.Headers['User-Agent'] = 'AdofaiSetting-build'
+    try { $wc.DownloadFile("https://github.com/$repo/releases/download/$tag/$name", $tmp) } finally { $wc.Dispose() }
+    $src = [IO.Compression.ZipFile]::OpenRead($tmp)
+    try {
+        $info = $src.Entries | Where-Object { $_.Name -ieq 'Info.json' } |
+            Sort-Object { ($_.FullName -split '/').Count } | Select-Object -First 1
+        if (-not $info) { throw "$name 안에 Info.json 이 없습니다" }
+        $root = $info.FullName.Substring(0, $info.FullName.Length - $info.Name.Length)
+        foreach ($e in $src.Entries) {
+            if (-not $e.FullName.StartsWith($root) -or $e.FullName.EndsWith('/')) { continue }
+            $entry = $z.Zip.CreateEntry("Mods/$($dir.Name)/" + $e.FullName.Substring($root.Length), [IO.Compression.CompressionLevel]::Optimal)
+            $entry.LastWriteTime = $e.LastWriteTime
+            $in = $e.Open(); $outS = $entry.Open()
+            try { $in.CopyTo($outS) } finally { $outS.Dispose(); $in.Dispose() }
+            $script:added++; $script:bytes += $e.Length
+        }
+    }
+    finally { $src.Dispose(); Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    # 내 설정 파일 (Settings.txt 등) 은 로컬 폴더에서
+    $settings = @(Get-ChildItem -LiteralPath $dir.FullName -File -Force | Where-Object { $_.Name -match '^Settings\.(txt|json|xml)$' })
+    foreach ($f in $settings) {
+        Add-File $z $f.FullName "Mods/$($dir.Name)/$($f.Name)"
+        $script:added++; $script:bytes += $f.Length
+    }
+    Write-Host ("  + {0}  (GitHub {1} {2}, 설정 파일 {3}개)" -f $dir.Name, $repo, $tag, $settings.Count)
+}
+
 # ── 모드 데이터 (Mods + Doorstop + UMM) ──
 function Build-ModsZip([string]$path) {
     $z = New-Zip $path
@@ -97,6 +148,12 @@ function Build-ModsZip([string]$path) {
             $info = Get-ChildItem -LiteralPath $d.FullName -File | Where-Object { $_.Name -ieq 'Info.json' }
             if (-not $info) { Write-Host "  (건너뜀: Info.json 없음) $($d.Name)"; continue }
             if ($SkipMods -contains $d.Name) { Write-Host "  (건너뜀: 제외 목록) $($d.Name)"; continue }
+            $id = $null
+            try { $id = (Get-Content -LiteralPath $info.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Id } catch { }
+            if ($id -and $GitHubMods.ContainsKey($id)) {
+                Add-GitHubMod $z $d $GitHubMods[$id][0] $GitHubMods[$id][1]
+                continue
+            }
             Write-Host "  + $($d.Name)"
             Add-Tree $z $d.FullName "Mods/$($d.Name)/"
         }
