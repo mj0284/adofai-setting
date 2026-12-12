@@ -1025,9 +1025,12 @@ namespace AdofaiModInstaller
                     {
                         Log("설치 완료! (모드 " + ok + "개" + (maps ? " + 맵" : "") + ")");
                         string mapsDir = Path.Combine(docs, MapsFolderName);
+                        // 설치기 창은 숨기고 완료 창만 띄운 뒤, 확인을 누르면 자동 종료
+                        Hide();
                         MessageBox.Show("설치가 완료되었습니다.\n얼불춤을 실행한 뒤 Ctrl+F10 으로 모드 매니저를 열 수 있습니다." +
-                            (maps ? "\n\n맵: " + mapsDir : ""), Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        if (maps && Directory.Exists(mapsDir)) { try { Process.Start("explorer.exe", "\"" + mapsDir + "\""); } catch { } }
+                            (maps ? "\n\n맵: " + mapsDir : ""), "설치 완료", MessageBoxButtons.OK, MessageBoxIcon.Information,
+                            MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly);
+                        Close();
                     }
                     else
                     {

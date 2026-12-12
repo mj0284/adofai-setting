@@ -2,7 +2,7 @@
 #
 # 기본:       현재 얼불춤 폴더의 Mods / Doorstop / Unity Mod Manager 를 payload.zip 으로 묶어 exe 끝에 덧붙입니다.
 #             (dist\AdofaiModInstaller.exe, 인터넷 없이 모드 설치 가능)
-# -Release:   GitHub 릴리스용 파일을 %LOCALAPPDATA%\adofai-setting\release 에 만듭니다.
+# -Release:   GitHub 릴리스용 파일을 %USERPROFILE%\adofai-setting-build\release 에 만듭니다.
 #             ADOFAI_Setting.exe (작은 설치기, 실행하면 릴리스에서 받아 설치)
 #             mods.zip, maps-1.zip ... (문서\[ADOFAI CUSTOM] 을 1.7GB 단위로 나눔), files.txt (파일 목록)
 #
@@ -13,8 +13,9 @@ param(
     [string]$Out = "$PSScriptRoot\dist\AdofaiModInstaller.exe",
     # GitHub 릴리스용 파일 만들기
     [switch]$Release,
-    # OneDrive 폴더 밖에 만듭니다 (수 GB 짜리 zip 이 OneDrive 에 올라가지 않도록)
-    [string]$ReleaseDir = "$env:LOCALAPPDATA\adofai-setting\release",
+    # OneDrive 폴더 밖에 만듭니다 (수 GB 짜리 zip 이 OneDrive 에 올라가지 않도록).
+    # AppData 도 피함: Claude 앱 안에서 실행하면 AppData 가 앱 전용 공간이 되어 다른 프로그램(Python 등)이 못 봄
+    [string]$ReleaseDir = "$env:USERPROFILE\adofai-setting-build\release",
     # 맵 폴더 (zip 안에는 "[ADOFAI CUSTOM]/..." 로 들어가고, 설치기는 문서 폴더에 풉니다)
     [string]$MapsDir = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) '[ADOFAI CUSTOM]'),
     # 맵 zip 하나에 넣을 원본 크기 상한 (GitHub 릴리스 파일은 2GB 미만이어야 함)

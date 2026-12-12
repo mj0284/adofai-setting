@@ -10,7 +10,8 @@
 3. 얼불춤 폴더가 맞는지 확인하고 **설치**
    - 모드 → 게임 폴더 (Doorstop · Unity Mod Manager · 필요한 모드(JALib 등) 자동 설치)
    - 타법 매크로(TabeopMacro) → [mj0284/Adofai-macro](https://github.com/mj0284/Adofai-macro/releases) 최신 릴리스 (내장 버전보다 새 버전이 있으면 받아서 덮어씀)
-   - 맵 → `문서\[ADOFAI CUSTOM]` (끝나면 폴더가 열립니다)
+   - 맵 → `문서\[ADOFAI CUSTOM]`
+   - 다 끝나면 설치 완료 창만 뜨고, 확인을 누르면 설치기가 자동으로 꺼집니다.
 4. 게임 실행 후 `Ctrl+F10` 으로 모드 매니저를 열 수 있습니다.
 
 ## 릴리스 파일
@@ -32,7 +33,13 @@
 powershell -ExecutionPolicy Bypass -File build.ps1 -Release
 ```
 
-`%LOCALAPPDATA%\adofai-setting\release` 에 릴리스 파일이 만들어집니다. 새 릴리스로 올리면 설치기는 항상 최신 릴리스를 받습니다.
+`%USERPROFILE%\adofai-setting-build\release` 에 릴리스 파일이 만들어집니다. 새 릴리스로 올리면 설치기는 항상 최신 릴리스를 받습니다.
+
+올리기 전에 실제로 설치가 되는지 확인 (가짜 게임 폴더에 설치하고 zip 과 CRC 비교, Python 필요):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\test_release.ps1
+```
 
 | 옵션 | 설명 |
 |---|---|
