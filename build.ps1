@@ -27,8 +27,13 @@ param(
     # 게임이 켜져 있어도 빌드 (테스트용; 쓰이는 중인 파일은 깨진 사본이 될 수 있음)
     [switch]$AllowRunning,
     # 설치기에 넣지 않을 모드 폴더 이름
-    [string[]]$SkipMods = @('TUFReplay')
+    [string[]]$SkipMods = @('TUFReplay'),
+    # 넣을 모드 폴더 (기본: 게임 폴더의 Mods). Doorstop / UMM 은 항상 -GameDir 에서 가져옴
+    [string]$ModsDir = '',
+    # 설치기가 받아올 GitHub 저장소 (다른 저장소용 설치기를 만들 때)
+    [string]$Repo = 'mj0284/adofai-setting'
 )
+if (-not $ModsDir) { $ModsDir = Join-Path $GameDir 'Mods' }
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -144,8 +149,8 @@ function Add-GitHubMod($z, $dir, [string]$repo, [string]$assetFormat) {
 function Build-ModsZip([string]$path) {
     $z = New-Zip $path
     try {
-        Write-Host "모드 수집: $GameDir\Mods"
-        foreach ($d in Get-ChildItem -LiteralPath "$GameDir\Mods" -Directory) {
+        Write-Host "모드 수집: $ModsDir"
+        foreach ($d in Get-ChildItem -LiteralPath $ModsDir -Directory) {
             $info = Get-ChildItem -LiteralPath $d.FullName -File | Where-Object { $_.Name -ieq 'Info.json' }
             if (-not $info) { Write-Host "  (건너뜀: Info.json 없음) $($d.Name)"; continue }
             if ($SkipMods -contains $d.Name) { Write-Host "  (건너뜀: 제외 목록) $($d.Name)"; continue }
@@ -171,13 +176,26 @@ function Build-Exe([string]$path) {
     $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     if (-not (Test-Path $csc)) { $csc = "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
     New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
-    & $csc /nologo /target:winexe /optimize+ /platform:anycpu /codepage:65001 `
-        "/out:$path" `
-        "/win32manifest:$PSScriptRoot\src\app.manifest" `
-        /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
-        /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
-        "$PSScriptRoot\src\ModInstaller.cs"
-    if ($LASTEXITCODE -ne 0) { throw "컴파일 실패 ($LASTEXITCODE)" }
+    $source = "$PSScriptRoot\src\ModInstaller.cs"
+    $default = 'const string ReleaseRepo = "mj0284/adofai-setting";'
+    if ($Repo -ne 'mj0284/adofai-setting') {
+        # 다른 저장소용: 소스 사본에서 저장소 이름만 바꿔서 컴파일
+        $text = [IO.File]::ReadAllText($source)
+        if (-not $text.Contains($default)) { throw "ModInstaller.cs 에서 ReleaseRepo 줄을 찾지 못했습니다" }
+        $source = Join-Path $env:TEMP "ModInstaller_$PID.cs"
+        [IO.File]::WriteAllText($source, $text.Replace($default, "const string ReleaseRepo = `"$Repo`";"), (New-Object Text.UTF8Encoding $true))
+        Write-Host "설치기 저장소: $Repo"
+    }
+    try {
+        & $csc /nologo /target:winexe /optimize+ /platform:anycpu /codepage:65001 `
+            "/out:$path" `
+            "/win32manifest:$PSScriptRoot\src\app.manifest" `
+            /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
+            /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
+            $source
+        if ($LASTEXITCODE -ne 0) { throw "컴파일 실패 ($LASTEXITCODE)" }
+    }
+    finally { if ($source -ne "$PSScriptRoot\src\ModInstaller.cs") { Remove-Item -LiteralPath $source -Force -ErrorAction SilentlyContinue } }
 }
 
 if (-not $Release) {

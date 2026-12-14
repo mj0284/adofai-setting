@@ -46,6 +46,9 @@ powershell -ExecutionPolicy Bypass -File tools\test_release.ps1
 | `-Release` | GitHub 릴리스용 파일 만들기 (없으면 모드를 exe 에 통째로 넣은 오프라인 설치기) |
 | `-SkipMods A,B` | 넣지 않을 모드 폴더 (기본: `TUFReplay`) |
 | `-MapsDir` | 맵 폴더 (기본: `문서\[ADOFAI CUSTOM]`) |
+| `-ModsDir` | 넣을 모드 폴더 (기본: 게임 폴더의 `Mods`, Doorstop · UMM 은 항상 게임 폴더에서) |
+| `-Repo` | 설치기가 받아올 저장소 (기본: `mj0284/adofai-setting`, 다른 저장소용 설치기를 만들 때) |
+| `-ReleaseDir` | 릴리스 파일을 만들 폴더 |
 | `-IncludeSecrets` | Quartz 의 Discord 로그인 파일도 넣기 (공개 릴리스면 누구나 받을 수 있으니 주의) |
 | `-Lite` | 개인 데이터·캐시를 빼고 가볍게 |
 
