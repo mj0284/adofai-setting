@@ -48,6 +48,7 @@ powershell -ExecutionPolicy Bypass -File tools\test_release.ps1
 | `-MapsDir` | 맵 폴더 (기본: `문서\[ADOFAI CUSTOM]`) |
 | `-ModsDir` | 넣을 모드 폴더 (기본: 게임 폴더의 `Mods`, Doorstop · UMM 은 항상 게임 폴더에서) |
 | `-Repo` | 설치기가 받아올 저장소 (기본: `mj0284/adofai-setting`, 다른 저장소용 설치기를 만들 때) |
+| `-MapsDrive` | 맵을 받아올 구글 드라이브 공개 폴더 주소. 주면 설치기가 맵을 드라이브에서 받고, `maps-N.zip` 은 드라이브가 막혔을 때 쓰는 백업이 됨 |
 | `-ReleaseDir` | 릴리스 파일을 만들 폴더 |
 | `-IncludeSecrets` | Quartz 의 Discord 로그인 파일도 넣기 (공개 릴리스면 누구나 받을 수 있으니 주의) |
 | `-Lite` | 개인 데이터·캐시를 빼고 가볍게 |

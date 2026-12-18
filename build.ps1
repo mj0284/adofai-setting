@@ -31,8 +31,12 @@ param(
     # 넣을 모드 폴더 (기본: 게임 폴더의 Mods). Doorstop / UMM 은 항상 -GameDir 에서 가져옴
     [string]$ModsDir = '',
     # 설치기가 받아올 GitHub 저장소 (다른 저장소용 설치기를 만들 때)
-    [string]$Repo = 'mj0284/adofai-setting'
+    [string]$Repo = 'mj0284/adofai-setting',
+    # 맵을 받아올 구글 드라이브 공개 폴더 (주소 또는 ID). 주면 설치기가 맵을 여기서 받고, maps-N.zip 은 드라이브가 막혔을 때 쓰는 백업이 됨
+    [string]$MapsDrive = ''
 )
+if ($MapsDrive -match '/folders/([\w-]+)') { $MapsDrive = $Matches[1] }
+if ($MapsDrive -and $MapsDrive -notmatch '^[\w-]+$') { throw "드라이브 폴더 주소가 이상합니다: $MapsDrive" }
 if (-not $ModsDir) { $ModsDir = Join-Path $GameDir 'Mods' }
 
 $ErrorActionPreference = 'Stop'
@@ -275,6 +279,7 @@ foreach ($p in $parts) {
 
 # files.txt: 이름<TAB>크기 (설치기가 이 목록을 보고 받습니다)
 $lines = @('# ADOFAI setting release files: name<TAB>size')
+if ($MapsDrive) { $lines += "# maps-drive`t$MapsDrive" }
 foreach ($f in Get-ChildItem -LiteralPath $ReleaseDir -File | Where-Object { $_.Name -match '^(mods|maps-\d+)\.zip$' } | Sort-Object { if ($_.Name -eq 'mods.zip') { 0 } else { [int]($_.BaseName -replace '\D', '') } }) {
     $lines += "$($f.Name)`t$($f.Length)"
 }

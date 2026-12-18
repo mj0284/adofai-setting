@@ -7,6 +7,7 @@
 // .NET Framework 4.x 의 기본 csc(C# 5)로 빌드되도록 최신 문법은 쓰지 않습니다.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -68,7 +69,7 @@ namespace AdofaiModInstaller
             ServicePointManager.DefaultConnectionLimit = 64;
             ServicePointManager.Expect100Continue = false;
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
-            // 숨은 옵션: --silent <얼불춤 폴더> <로그 파일> [--docs <문서 폴더>] [--source <릴리스 파일 폴더>] [--no-maps]
+            // 숨은 옵션: --silent <얼불춤 폴더> <로그 파일> [--docs <문서 폴더>] [--source <릴리스 파일 폴더>] [--no-maps] [--no-drive]
             //  → 창 없이 전체 설치 (테스트/고급 사용자용)
             if (args.Length >= 3 && args[0] == "--silent")
             {
@@ -77,6 +78,7 @@ namespace AdofaiModInstaller
                     if (args[i] == "--docs" && i + 1 < args.Length) DocsOverride = args[++i];
                     else if (args[i] == "--source" && i + 1 < args.Length) LocalSource = args[++i];
                     else if (args[i] == "--no-maps") NoMaps = true;
+                    else if (args[i] == "--no-drive") NoDrive = true;
                 }
                 string log;
                 try { log = InstallerForm.SilentInstall(args[1]); }
@@ -122,6 +124,17 @@ namespace AdofaiModInstaller
         public static string DocsOverride;   // 테스트용: 맵을 풀 문서 폴더
         public static string LocalSource;    // 테스트용: GitHub 대신 이 폴더의 릴리스 파일 사용
         public static bool NoMaps;
+        public static bool NoDrive;          // 테스트용: 드라이브를 쓰지 않고 GitHub 맵 백업으로 설치
+    }
+
+    // 구글 드라이브 공개 폴더 안의 맵 zip 하나
+    class DriveFile
+    {
+        public string Id, Name;
+        public long Size;       // 0 이면 받을 수 없는 파일
+        public string Path;     // 임시로 받아 두는 위치
+        public long Left;       // 아직 못 받은 바이트
+        public volatile bool Failed;
     }
 
     class RemoteFile
@@ -210,6 +223,9 @@ namespace AdofaiModInstaller
         bool ready;                          // 설치 데이터 준비 완료
         string modsZipPath;                  // 내려받은 mods.zip (exe 에 데이터가 붙어 있으면 null)
         List<RemoteFile> remoteFiles;        // 릴리스의 files.txt 목록 (못 받으면 null)
+        string driveFolder;                  // files.txt 에 적힌 맵용 구글 드라이브 폴더 ID (없으면 null)
+        List<DriveFile> driveFiles;          // 드라이브 폴더의 맵 zip 목록 (못 읽으면 null → GitHub 맵 백업 사용)
+        string mapsNote;                     // 완료 창에 덧붙일 안내
 
         public InstallerForm()
         {
@@ -327,15 +343,17 @@ namespace AdofaiModInstaller
                     jipperOnline.Visible = entries.Any(x => x.Id.Equals("JipperResourcePack", StringComparison.OrdinalIgnoreCase));
 
                     var maps = MapParts();
-                    mapsCheck.Enabled = mapsCheck.Checked = maps.Count > 0;
-                    mapsCheck.Text = maps.Count > 0
-                        ? "맵도 설치 → " + Path.Combine(DocsDir(), MapsFolderName) + "  (" + FormatMB(maps.Sum(m => m.Size)) + ")"
+                    bool drive = driveFiles != null;
+                    bool hasMaps = drive || maps.Count > 0;
+                    mapsCheck.Enabled = mapsCheck.Checked = hasMaps;
+                    mapsCheck.Text = hasMaps
+                        ? "맵도 설치 → " + Path.Combine(DocsDir(), MapsFolderName) + "  (" + FormatMB(drive ? driveFiles.Sum(m => m.Size) : maps.Sum(m => m.Size)) + ")"
                         : "맵 설치 (릴리스에서 맵 파일을 찾지 못함)";
 
                     ready = true;
                     SetStep("준비 완료", 0, 0);
                     ValidatePath();
-                    Log("설치 가능한 모드 " + entries.Count(x => x.Kind == "mod") + "개" + (maps.Count > 0 ? ", 맵 압축 파일 " + maps.Count + "개" : "") + "를 불러왔습니다.");
+                    Log("설치 가능한 모드 " + entries.Count(x => x.Kind == "mod") + "개" + (drive ? ", 드라이브 맵 " + driveFiles.Count + "개" : maps.Count > 0 ? ", 맵 압축 파일 " + maps.Count + "개" : "") + "를 불러왔습니다.");
                 }));
             });
         }
@@ -351,7 +369,14 @@ namespace AdofaiModInstaller
                 Log("  (릴리스 목록을 받지 못해 맵 설치는 건너뜁니다: " + ex.Message + ")");
                 return;
             }
-            if (!needMods) return;
+            // 드라이브 맵 목록은 mods.zip 을 받는 동안 같이 읽습니다
+            var drive = driveFolder != null && !Program.NoDrive && !Program.NoMaps ? Task.Factory.StartNew(delegate { LoadDriveList(); }, TaskCreationOptions.LongRunning) : null;
+            try { if (needMods) FetchMods(); }
+            finally { if (drive != null) drive.Wait(); }
+        }
+
+        void FetchMods()
+        {
             var mods = remoteFiles.FirstOrDefault(f => f.Name.Equals("mods.zip", StringComparison.OrdinalIgnoreCase));
             if (mods == null) throw new Exception("릴리스에 mods.zip 이 없습니다");
             modsZipPath = GetAsset(mods, delegate (long d, double mbps)
@@ -381,7 +406,7 @@ namespace AdofaiModInstaller
 
         // ── 릴리스 파일 받기 ──
 
-        static List<RemoteFile> FetchFileList()
+        List<RemoteFile> FetchFileList()
         {
             string text;
             if (Program.LocalSource != null) text = File.ReadAllText(Path.Combine(Program.LocalSource, "files.txt"), Encoding.UTF8);
@@ -394,6 +419,9 @@ namespace AdofaiModInstaller
             foreach (var raw in text.Split('\n'))
             {
                 var line = raw.Trim().TrimStart('\uFEFF');
+                // "# maps-drive<TAB>폴더ID": 맵은 이 드라이브 폴더에서 받음 (예전 설치기는 주석으로 보고 지나가서 maps-N.zip 을 씀)
+                var dm = Regex.Match(line, @"^#\s*maps-drive\t([A-Za-z0-9_-]+)$");
+                if (dm.Success) driveFolder = dm.Groups[1].Value;
                 if (line.Length == 0 || line.StartsWith("#")) continue;
                 var parts = line.Split('\t');
                 long size;
@@ -454,6 +482,53 @@ namespace AdofaiModInstaller
             using (var resp = (HttpWebResponse)req.GetResponse()) return resp.ResponseUri.AbsoluteUri;
         }
 
+        // 파일의 [pos, end] 구간을 받아 같은 위치에 씁니다. 끊기면 받은 곳부터 이어서 다시 시도합니다.
+        static void FetchRange(FileStream fs, byte[] buf, long pos, long end, Func<string> url, Action renew, Func<bool> cancelled, Action<int> got)
+        {
+            for (int attempt = 1; pos <= end; attempt++)
+            {
+                if (cancelled()) return;
+                long before = pos;
+                try
+                {
+                    var req = (HttpWebRequest)WebRequest.Create(url());
+                    req.UserAgent = "AdofaiSetting";
+                    req.Timeout = 30000;
+                    req.ReadWriteTimeout = 30000;
+                    req.AddRange(pos, end);
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        if (resp.StatusCode != HttpStatusCode.PartialContent)
+                        {
+                            req.Abort();
+                            throw new Exception("서버가 파일 대신 다른 응답을 보냈습니다 (" + (int)resp.StatusCode + ")");
+                        }
+                        using (var s = resp.GetResponseStream())
+                        {
+                            fs.Position = pos;
+                            int n;
+                            while (pos <= end && (n = s.Read(buf, 0, (int)Math.Min(buf.Length, end - pos + 1))) > 0)
+                            {
+                                fs.Write(buf, 0, n);
+                                pos += n;
+                                got(n);
+                                if (cancelled()) { req.Abort(); return; }
+                            }
+                        }
+                    }
+                    if (pos <= end) throw new IOException("연결이 중간에 끊겼습니다");
+                }
+                catch (Exception)
+                {
+                    if (cancelled()) return;
+                    if (pos > before) attempt = 1; // 조금이라도 받았으면 계속 이어서
+                    if (attempt >= 6) throw;
+                    Thread.Sleep(1000 * attempt);
+                    try { if (renew != null) renew(); } catch { }
+                }
+            }
+        }
+
         void Download(string url, string dest, long size, Action<long, double> report)
         {
             if (size <= 0) throw new Exception("파일 크기를 알 수 없습니다");
@@ -479,45 +554,12 @@ namespace AdofaiModInstaller
                                 long start = Interlocked.Add(ref next, ChunkSize) - ChunkSize;
                                 if (start >= size) break;
                                 long end = Math.Min(size, start + ChunkSize) - 1;
-                                long pos = start;
-                                for (int attempt = 1; pos <= end; attempt++)
-                                {
-                                    if (error != null || abortDownloads) return;
-                                    try
-                                    {
-                                        string u;
-                                        lock (urlLock) u = cdn;
-                                        var req = (HttpWebRequest)WebRequest.Create(u);
-                                        req.UserAgent = "AdofaiSetting";
-                                        req.Timeout = 30000;
-                                        req.ReadWriteTimeout = 30000;
-                                        req.AddRange(pos, end);
-                                        using (var resp = (HttpWebResponse)req.GetResponse())
-                                        {
-                                            if (resp.StatusCode != HttpStatusCode.PartialContent)
-                                                throw new Exception("서버가 나눠 받기를 지원하지 않습니다 (" + (int)resp.StatusCode + ")");
-                                            using (var s = resp.GetResponseStream())
-                                            {
-                                                fs.Position = pos;
-                                                int n;
-                                                while (pos <= end && (n = s.Read(buf, 0, (int)Math.Min(buf.Length, end - pos + 1))) > 0)
-                                                {
-                                                    fs.Write(buf, 0, n);
-                                                    pos += n;
-                                                    Interlocked.Add(ref done, n);
-                                                }
-                                            }
-                                        }
-                                        if (pos <= end) throw new IOException("연결이 중간에 끊겼습니다");
-                                    }
-                                    catch (Exception ex)
-                                    {
-                                        if (attempt >= 6) { Interlocked.CompareExchange(ref error, ex, null); return; }
-                                        Thread.Sleep(1000 * attempt);
-                                        // 만료됐을 수 있으니 CDN 주소를 새로 받아 이어서 받기
-                                        try { string fresh = ResolveUrl(url); lock (urlLock) cdn = fresh; } catch { }
-                                    }
-                                }
+                                FetchRange(fs, buf, start, end,
+                                    delegate { lock (urlLock) return cdn; },
+                                    // 만료됐을 수 있으니 CDN 주소를 새로 받아 이어서 받기
+                                    delegate { string fresh = ResolveUrl(url); lock (urlLock) cdn = fresh; },
+                                    delegate { return error != null || abortDownloads; },
+                                    delegate (int n) { Interlocked.Add(ref done, n); });
                             }
                         }
                     }
@@ -558,8 +600,224 @@ namespace AdofaiModInstaller
             return OpenPayload();
         }
 
-        // ── 맵 설치: maps-N.zip 을 차례로 받아 문서 폴더에 풉니다 (zip 안 경로가 "[ADOFAI CUSTOM]/..." 로 시작) ──
+        // 맵 zip 하나를 root 아래에 풉니다.
+        // zipName 이 있으면(드라이브의 맵 zip) 맵마다 폴더 하나가 되게 맞춥니다: zip 안이 폴더 하나로 묶여 있으면 그대로, 아니면 zip 이름으로 폴더를 만듦
+        void ExtractMaps(string path, string root, string zipName, ref int files, ref int bad, Action<int, int> progress)
+        {
+            using (var zip = new ZipArchive(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16), ZipArchiveMode.Read))
+            {
+                var list = zip.Entries.ToList();
+                string folder = "";
+                if (zipName != null)
+                {
+                    list = list.Where(e => !Regex.IsMatch(e.FullName, @"(^|[\\/])(__MACOSX[\\/]|\.DS_Store$)")).ToList(); // 맥에서 압축하면 끼는 파일
+                    var names = list.Select(e => e.FullName.Replace('\\', '/')).Where(n => !n.EndsWith("/")).ToList();
+                    if (names.Count == 0) throw new Exception("zip 이 비어 있습니다");
+                    bool wrapped = names.All(n => n.Contains("/")) && names.Select(n => n.Split('/')[0]).Distinct().Count() == 1;
+                    if (!wrapped) folder = SafeName(Path.GetFileNameWithoutExtension(zipName)) + "\\";
+                }
+                for (int k = 0; k < list.Count; k++)
+                {
+                    var e = list[k];
+                    string name = e.FullName.Replace('\\', '/');
+                    try
+                    {
+                        string dst = Path.GetFullPath(Path.Combine(root, folder + name.Replace('/', '\\')));
+                        if (!dst.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue; // zip 경로 탈출 방지
+                        if (name.EndsWith("/")) { Directory.CreateDirectory(LongPath(dst)); continue; }
+                        Directory.CreateDirectory(LongPath(Path.GetDirectoryName(dst)));
+                        string ldst = LongPath(dst);
+                        if (File.Exists(ldst)) File.SetAttributes(ldst, FileAttributes.Normal);
+                        e.ExtractToFile(ldst, true);
+                        files++;
+                    }
+                    catch (Exception ex)
+                    {
+                        // 파일 하나가 실패해도 나머지 맵은 계속 설치
+                        if (++bad <= 20) Log("  ✖ " + name + " : " + ex.Message);
+                    }
+                    if (k % 20 == 0 || k == list.Count - 1) progress(k + 1, list.Count);
+                }
+            }
+        }
+
+        static string SafeName(string s)
+        {
+            foreach (char c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
+            s = s.Trim().TrimEnd('.', ' ');
+            return s.Length == 0 ? "map" : s;
+        }
+
+        // ── 맵 설치: 구글 드라이브 폴더에서 받고, 안 되면 GitHub 릴리스의 맵 백업(maps-N.zip)으로 ──
         void InstallMaps(string docs)
+        {
+            mapsNote = null;
+            if (driveFiles == null) { InstallMapsFromRelease(docs); return; }
+            var failed = InstallMapsFromDrive(docs);
+            if (failed.Count == 0) return;
+            Log("  드라이브에서 설치하지 못한 맵 " + failed.Count + "개: " + string.Join(", ", failed.ToArray()));
+            if (MapParts().Count == 0) throw new Exception("드라이브에서 맵 " + failed.Count + "개를 받지 못했습니다");
+            Log("  → GitHub 맵 백업으로 설치합니다.");
+            InstallMapsFromRelease(docs);
+            mapsNote = "드라이브에서 받지 못한 맵 " + failed.Count + "개는 GitHub 백업으로 설치했습니다.\n(드라이브에 최근 추가한 맵은 백업에 없을 수 있습니다)";
+        }
+
+        // ── 구글 드라이브 ──
+
+        static string DriveUrl(string id)
+        {
+            return "https://drive.usercontent.google.com/download?id=" + id + "&export=download&confirm=t";
+        }
+
+        void LoadDriveList()
+        {
+            try
+            {
+                var list = new List<DriveFile>();
+                ListDriveFolder(driveFolder, 0, list);
+                if (list.Count == 0) throw new Exception("폴더에서 맵 zip 을 찾지 못했습니다");
+                Parallel.ForEach(list, new ParallelOptions { MaxDegreeOfParallelism = 16 }, delegate (DriveFile f)
+                {
+                    for (int attempt = 1; attempt <= 3 && f.Size == 0; attempt++)
+                    {
+                        try { f.Size = ProbeDriveFile(f.Id); }
+                        catch { if (attempt < 3) Thread.Sleep(1000 * attempt); }
+                    }
+                });
+                if (list.All(f => f.Size == 0)) throw new Exception("드라이브가 다운로드를 막고 있습니다");
+                driveFiles = list;
+            }
+            catch (Exception ex)
+            {
+                driveFiles = null;
+                Log("드라이브 맵 목록을 읽지 못했습니다 (" + ex.Message + ") → GitHub 맵 백업을 사용합니다.");
+            }
+        }
+
+        // 공개 폴더의 목록 페이지를 읽습니다 (로그인·API 키 필요 없음). 하위 폴더도 따라갑니다.
+        void ListDriveFolder(string folder, int depth, List<DriveFile> list)
+        {
+            string html = null;
+            for (int attempt = 1; html == null; attempt++)
+            {
+                try { using (var wc = NewClient()) html = wc.DownloadString("https://drive.google.com/embeddedfolderview?id=" + folder + "&hl=en"); }
+                catch (Exception) { if (attempt >= 3) throw; Thread.Sleep(1000 * attempt); }
+            }
+            foreach (Match m in Regex.Matches(html, @"id=""entry-([\w-]+)"".*?href=""([^""]+)"".*?flip-entry-title"">([^<]*)<", RegexOptions.Singleline))
+            {
+                string id = m.Groups[1].Value, name = WebUtility.HtmlDecode(m.Groups[3].Value);
+                if (m.Groups[2].Value.Contains("/folders/")) { if (depth < 3) ListDriveFolder(id, depth + 1, list); }
+                else if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) Log("  (드라이브: zip 이 아니라서 건너뜀) " + name);
+                else if (list.All(f => f.Id != id)) list.Add(new DriveFile { Id = id, Name = name });
+            }
+        }
+
+        // 앞 4바이트만 받아서 크기와 zip 인지 확인 (다운로드 한도에 걸리면 zip 대신 안내 페이지가 옴)
+        static long ProbeDriveFile(string id)
+        {
+            var req = (HttpWebRequest)WebRequest.Create(DriveUrl(id));
+            req.UserAgent = "AdofaiSetting";
+            req.Timeout = req.ReadWriteTimeout = 30000;
+            req.AddRange(0, 3);
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            {
+                var m = Regex.Match(resp.Headers["Content-Range"] ?? "", @"/(\d+)$");
+                if (resp.StatusCode != HttpStatusCode.PartialContent || !m.Success) { req.Abort(); throw new Exception("받을 수 없는 파일"); }
+                var b = new byte[4];
+                using (var s = resp.GetResponseStream()) ReadFully(s, b);
+                if (b[0] != 'P' || b[1] != 'K') throw new Exception("zip 이 아님");
+                return long.Parse(m.Groups[1].Value);
+            }
+        }
+
+        // 작은 파일이 많아서 하나씩 받으면 느립니다. 모든 맵을 조각으로 나눠 한 줄로 세우고 여러 연결이 동시에 받으며,
+        // 다 받은 맵부터 바로 압축을 풉니다. 설치하지 못한 맵 이름을 돌려줍니다.
+        const int DriveConnections = 12;
+        const long DriveChunk = 16L << 20;
+
+        List<string> InstallMapsFromDrive(string docs)
+        {
+            var all = driveFiles;
+            string root = Path.GetFullPath(Path.Combine(docs, MapsFolderName)).TrimEnd('\\') + "\\";
+            Directory.CreateDirectory(root);
+            long total = Math.Max(1, all.Sum(f => f.Size));
+            Log("맵 설치 → " + root.TrimEnd('\\') + " (구글 드라이브 " + all.Count + "개, " + FormatMB(total) + ")");
+            var failed = new List<string>();
+            var jobs = new Queue<KeyValuePair<DriveFile, long>>();
+            string cache = CacheDir();
+            foreach (var f in all)
+            {
+                f.Failed = f.Size == 0;
+                if (f.Failed) { failed.Add(f.Name); continue; }
+                f.Path = Path.Combine(cache, "drive-" + f.Id + ".part");
+                f.Left = f.Size;
+                using (var fs = new FileStream(f.Path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) fs.SetLength(f.Size);
+                for (long s = 0; s < f.Size; s += DriveChunk) jobs.Enqueue(new KeyValuePair<DriveFile, long>(f, s));
+            }
+
+            long got = 0, unpacked = 0;
+            int files = 0, bad = 0, finished = 0, running = DriveConnections;
+            var sw = Stopwatch.StartNew();
+            double seconds = 0; // 다운로드가 끝난 시각
+            using (var ready = new BlockingCollection<DriveFile>())
+            using (var timer = new System.Threading.Timer(delegate
+            {
+                long g = Interlocked.Read(ref got);
+                string text = "맵 " + finished + " / " + all.Count + " 설치됨";
+                if (seconds == 0) text = "맵 받는 중  " + FormatMB(g) + " / " + FormatMB(total) + "  (" + (g / 1048576.0 / Math.Max(0.001, sw.Elapsed.TotalSeconds)).ToString("0.0") + " MB/s)   ·   " + text;
+                SetStep(text, g + Interlocked.Read(ref unpacked), total * 2);
+            }, null, 250, 250))
+            {
+                for (int w = 0; w < DriveConnections; w++)
+                {
+                    var th = new Thread(delegate ()
+                    {
+                        var buf = new byte[1 << 18];
+                        while (true)
+                        {
+                            KeyValuePair<DriveFile, long> job;
+                            lock (jobs) { if (jobs.Count == 0) break; job = jobs.Dequeue(); }
+                            var f = job.Key;
+                            if (f.Failed) continue;
+                            long end = Math.Min(f.Size, job.Value + DriveChunk) - 1;
+                            try
+                            {
+                                using (var fs = new FileStream(f.Path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 1 << 16))
+                                    FetchRange(fs, buf, job.Value, end, delegate { return DriveUrl(f.Id); }, null,
+                                        delegate { return f.Failed; }, delegate (int n) { Interlocked.Add(ref got, n); });
+                                if (!f.Failed && Interlocked.Add(ref f.Left, -(end - job.Value + 1)) == 0) ready.Add(f);
+                            }
+                            catch (Exception ex)
+                            {
+                                bool first;
+                                lock (jobs) { first = !f.Failed; f.Failed = true; }
+                                if (first) { Log("  ✖ " + f.Name + " 다운로드 실패: " + ex.Message); ready.Add(f); }
+                            }
+                        }
+                        if (Interlocked.Decrement(ref running) == 0) { seconds = sw.Elapsed.TotalSeconds; ready.CompleteAdding(); }
+                    });
+                    th.IsBackground = true;
+                    th.Start();
+                }
+                foreach (var f in ready.GetConsumingEnumerable())
+                {
+                    if (f.Failed) { failed.Add(f.Name); continue; }
+                    int badBefore = bad;
+                    try { ExtractMaps(f.Path, root, f.Name, ref files, ref bad, delegate { }); }
+                    catch (Exception ex) { bad++; Log("  ✖ " + f.Name + " : " + ex.Message); }
+                    if (bad > badBefore) failed.Add(f.Name);
+                    else Log("  [맵 " + (++finished) + "/" + all.Count + "] " + f.Name + " 완료");
+                    Interlocked.Add(ref unpacked, f.Size);
+                    try { File.Delete(f.Path); } catch { }
+                }
+            }
+            foreach (var f in all) { try { if (f.Path != null) File.Delete(f.Path); } catch { } }
+            Log("  드라이브에서 " + FormatMB(got) + " 를 " + seconds.ToString("0") + "초에 받음 (평균 " + (got / 1048576.0 / Math.Max(0.001, seconds)).ToString("0.0") + " MB/s), 맵 파일 " + files + "개 설치, 총 " + sw.Elapsed.TotalSeconds.ToString("0") + "초");
+            return failed;
+        }
+
+        // ── GitHub 릴리스: maps-N.zip 을 차례로 받아 문서 폴더에 풉니다 (zip 안 경로가 "[ADOFAI CUSTOM]/..." 로 시작) ──
+        void InstallMapsFromRelease(string docs)
         {
             var parts = MapParts();
             if (parts.Count == 0) { Log("맵 파일이 없어 건너뜁니다."); return; }
@@ -602,8 +860,9 @@ namespace AdofaiModInstaller
             Task<string> pending = fetch(0);
             try
             {
-            for (int i = 0; i < parts.Count; i++)
+            for (int pi = 0; pi < parts.Count; pi++)
             {
+                int i = pi;
                 string tag = "[맵 " + (i + 1) + "/" + parts.Count + "] ";
                 string path;
                 try { path = pending.Result; }
@@ -611,40 +870,15 @@ namespace AdofaiModInstaller
                 // 이 파일을 푸는 동안 다음 파일을 미리 받아 둡니다
                 pending = i + 1 < parts.Count ? fetch(i + 1) : null;
                 long before = parts.Take(i).Sum(p => p.Size);
-                using (var zip = new ZipArchive(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16), ZipArchiveMode.Read))
+                ExtractMaps(path, fullDocs, null, ref files, ref bad, delegate (int k, int n)
                 {
-                    var list = zip.Entries.ToList();
-                    for (int k = 0; k < list.Count; k++)
+                    lock (st)
                     {
-                        var e = list[k];
-                        string name = e.FullName.Replace('\\', '/');
-                        try
-                        {
-                            string dst = Path.GetFullPath(Path.Combine(docs, name.Replace('/', '\\')));
-                            if (!dst.StartsWith(fullDocs, StringComparison.OrdinalIgnoreCase)) continue; // zip 경로 탈출 방지
-                            if (name.EndsWith("/")) { Directory.CreateDirectory(LongPath(dst)); continue; }
-                            Directory.CreateDirectory(LongPath(Path.GetDirectoryName(dst)));
-                            string ldst = LongPath(dst);
-                            if (File.Exists(ldst)) File.SetAttributes(ldst, FileAttributes.Normal);
-                            e.ExtractToFile(ldst, true);
-                            files++;
-                        }
-                        catch (Exception ex)
-                        {
-                            // 파일 하나가 실패해도 나머지 맵은 계속 설치
-                            if (++bad <= 20) Log("  ✖ " + name + " : " + ex.Message);
-                        }
-                        if (k % 20 == 0 || k == list.Count - 1)
-                        {
-                            lock (st)
-                            {
-                                exText = tag + "압축 푸는 중  " + (k + 1) + " / " + list.Count;
-                                exDone = before + parts[i].Size * (k + 1) / list.Count;
-                            }
-                            refresh();
-                        }
+                        exText = tag + "압축 푸는 중  " + k + " / " + n;
+                        exDone = before + parts[i].Size * k / n;
                     }
-                }
+                    refresh();
+                });
                 lock (st) exText = null;
                 if (Program.LocalSource == null) { try { File.Delete(path); } catch { } }
                 Log("  " + tag + parts[i].Name + " 완료");
@@ -1028,7 +1262,7 @@ namespace AdofaiModInstaller
                         // 설치기 창은 숨기고 완료 창만 띄운 뒤, 확인을 누르면 자동 종료
                         Hide();
                         MessageBox.Show("설치가 완료되었습니다.\n얼불춤을 실행한 뒤 Ctrl+F10 으로 모드 매니저를 열 수 있습니다." +
-                            (maps ? "\n\n맵: " + mapsDir : ""), "설치 완료", MessageBoxButtons.OK, MessageBoxIcon.Information,
+                            (maps ? "\n\n맵: " + mapsDir : "") + (maps && mapsNote != null ? "\n" + mapsNote : ""), "설치 완료", MessageBoxButtons.OK, MessageBoxIcon.Information,
                             MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly);
                         Close();
                     }

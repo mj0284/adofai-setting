@@ -3,12 +3,14 @@
 # 테스트 폴더는 %TEMP%·AppData 밖에 둡니다 (임시 파일 정리가 오래된 날짜 파일을 지우고,
 # Claude 앱 안에서 실행하면 AppData 가 앱 전용 공간이 되어 Python 이 파일을 못 봄).
 #
-# 사용법:  powershell -ExecutionPolicy Bypass -File tools\test_release.ps1 [-NoMaps] [-Keep]
+# 사용법:  powershell -ExecutionPolicy Bypass -File tools\test_release.ps1 [-NoMaps] [-NoDrive] [-Keep]
 
 param(
     [string]$ReleaseDir = "$env:USERPROFILE\adofai-setting-build\release",
     [string]$TestDir = "$env:USERPROFILE\adofai-setting-build\test",
     [switch]$NoMaps,
+    # 드라이브 대신 GitHub 맵 백업(maps-N.zip) 쪽을 테스트
+    [switch]$NoDrive,
     # 끝나도 테스트 폴더를 지우지 않음
     [switch]$Keep
 )
@@ -28,10 +30,11 @@ $log = Join-Path $TestDir 'install.log'
 
 $installArgs = @('--silent', "`"$game`"", "`"$log`"", '--docs', "`"$docs`"", '--source', "`"$ReleaseDir`"")
 if ($NoMaps) { $installArgs += '--no-maps' }
+if ($NoDrive) { $installArgs += '--no-drive' }
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $p = Start-Process -FilePath $exe -ArgumentList $installArgs -Wait -PassThru
 Write-Host ("설치 끝: exit {0}, {1:N0}초" -f $p.ExitCode, $sw.Elapsed.TotalSeconds)
-Get-Content -LiteralPath $log -Encoding UTF8 | Select-String -Pattern '오류|실패|GitHub|Doorstop|Latest|bit$|완료' | ForEach-Object { Write-Host "  $_" }
+Get-Content -LiteralPath $log -Encoding UTF8 | Select-String -Pattern '오류|실패|✖|드라이브|GitHub|Doorstop|Latest|bit$|완료' | ForEach-Object { Write-Host "  $_" }
 
 $fail = 0
 $logText = Get-Content -LiteralPath $log -Raw -Encoding UTF8
