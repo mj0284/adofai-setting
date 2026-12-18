@@ -59,7 +59,8 @@ if ($Lite) {
 }
 else {
     # 전체: Mods 폴더는 통째로. UMM 폴더의 Log.txt(게임 로그)만 제외
-    $exclude = '^Game/.*/Log\.txt$'
+    # StutterFix 의 session.lock(실행 중 표시)이 들어가면 설치한 PC 에서 '지난번 비정상 종료'로 오인하므로 제외
+    $exclude = '^Game/.*/Log\.txt$|^Mods/StutterFix/session\.lock$'
     if ($Release -and -not $IncludeSecrets) {
         # 공개 릴리스에는 Quartz 의 Discord 로그인 파일을 넣지 않습니다
         $exclude += '|(^|/)Discord\.credentials$|(^|/)Discord\.master\.key$'
