@@ -26,6 +26,8 @@ param(
     [switch]$Lite,
     # 게임이 켜져 있어도 빌드 (테스트용; 쓰이는 중인 파일은 깨진 사본이 될 수 있음)
     [switch]$AllowRunning,
+    # 맵은 다시 압축하지 않고 -ReleaseDir 에 있는 maps-N.zip 을 그대로 씀 (맵이 안 바뀌었을 때, tools/auto_update.ps1 이 사용)
+    [switch]$KeepMaps,
     # 설치기에 넣지 않을 모드 폴더 이름
     [string[]]$SkipMods = @('TUFReplay'),
     # 넣을 모드 폴더 (기본: 게임 폴더의 Mods). Doorstop / UMM 은 항상 -GameDir 에서 가져옴
@@ -227,13 +229,16 @@ if (-not $Release) {
 
 # ── GitHub 릴리스용 ──
 New-Item -ItemType Directory -Force $ReleaseDir | Out-Null
-Get-ChildItem -LiteralPath $ReleaseDir -File | Where-Object { $_.Name -match '^(maps(-\d+)?\.zip|mods\.zip|files\.txt|ADOFAI_Setting\.exe)$' } | Remove-Item -Force
+$old = if ($KeepMaps) { '^(mods\.zip|files\.txt|ADOFAI_Setting\.exe)$' } else { '^(maps(-\d+)?\.zip|mods\.zip|files\.txt|ADOFAI_Setting\.exe)$' }
+Get-ChildItem -LiteralPath $ReleaseDir -File | Where-Object { $_.Name -match $old } | Remove-Item -Force
 
 Build-Exe (Join-Path $ReleaseDir 'ADOFAI_Setting.exe')
 Build-ModsZip (Join-Path $ReleaseDir 'mods.zip')
 
 # 맵: [ADOFAI CUSTOM]\[ADOFAI CUSTOM]\ 안의 맵 폴더 하나하나와, 그 밖의 항목([map], html 등)을 단위로
 #     원본 크기 기준 $MapPartLimit 이하가 되도록 maps-1.zip, maps-2.zip ... 에 나눠 담습니다.
+if ($KeepMaps) { Write-Host '맵: 기존 maps-N.zip 그대로 사용' }
+else {
 if (-not (Test-Path -LiteralPath $MapsDir)) { throw "맵 폴더가 없습니다: $MapsDir" }
 Write-Host "맵 수집: $MapsDir"
 $mapSkip = '(^|/)\.tmp\.drive[^/]*/|(^|/)desktop\.ini$'
@@ -276,6 +281,7 @@ foreach ($p in $parts) {
     finally { Close-Zip $z }
     $zs = (Get-Item -LiteralPath $zipPath).Length
     if ($zs -ge 2GB) { throw "maps-$n.zip 이 2GB 를 넘었습니다. -MapPartLimit 를 줄여서 다시 빌드하세요." }
+}
 }
 
 # files.txt: 이름<TAB>크기 (설치기가 이 목록을 보고 받습니다)
