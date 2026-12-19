@@ -41,6 +41,12 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Release
 powershell -ExecutionPolicy Bypass -File tools\test_release.ps1
 ```
 
+### 자동 업데이트
+
+`tools\auto_update.ps1` 은 지금 PC 의 모드·맵을 최신 릴리스와 비교해서 바뀐 파일만 교체합니다 (설치기 exe 와 버전 번호는 그대로). 작업 스케줄러에 로그온 작업으로 등록해 두면 PC 를 켤 때마다 창 없이 돕니다. 얼불춤이 켜져 있으면 꺼질 때까지 기다리고, 결과는 `%USERPROFILE%\adofai-setting-build\auto\auto_update.log` 에만 남깁니다.
+
+### 빌드 옵션
+
 | 옵션 | 설명 |
 |---|---|
 | `-Release` | GitHub 릴리스용 파일 만들기 (없으면 모드를 exe 에 통째로 넣은 오프라인 설치기) |
@@ -49,6 +55,7 @@ powershell -ExecutionPolicy Bypass -File tools\test_release.ps1
 | `-ModsDir` | 넣을 모드 폴더 (기본: 게임 폴더의 `Mods`, Doorstop · UMM 은 항상 게임 폴더에서) |
 | `-Repo` | 설치기가 받아올 저장소 (기본: `mj0284/adofai-setting`, 다른 저장소용 설치기를 만들 때) |
 | `-MapsDrive` | 맵을 받아올 구글 드라이브 공개 폴더 주소. 주면 설치기가 맵을 드라이브에서 받고, `maps-N.zip` 은 드라이브가 막혔을 때 쓰는 백업이 됨 |
+| `-KeepMaps` | 맵을 다시 압축하지 않고 기존 `maps-N.zip` 을 그대로 쓰기 |
 | `-ReleaseDir` | 릴리스 파일을 만들 폴더 |
 | `-IncludeSecrets` | Quartz 의 Discord 로그인 파일도 넣기 (공개 릴리스면 누구나 받을 수 있으니 주의) |
 | `-Lite` | 개인 데이터·캐시를 빼고 가볍게 |
