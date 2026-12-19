@@ -88,7 +88,7 @@ function Find-Secret([string]$zipPath) {
             $r = New-Object IO.StreamReader($e.Open())
             try { $t = $r.ReadToEnd() } finally { $r.Dispose() }
             if ($t -cmatch 'gh[pousr]_\w{30}|github_pat_\w{20}|eyJ[\w-]{15,}\.[\w-]{15,}\.|AIza[\w-]{35}|mfa\.[\w-]{60}|[MNO][\w-]{23,25}\.[\w-]{6}\.[\w-]{27,}' -or
-                $t -match '"\w*(password|access_?token|refresh_?token|client_?secret)"\s*:\s*"[^"]{4,}"') { return $e.FullName }
+                ($e.FullName -notmatch '/(Lang|localization|Languages?|Locales?)/' -and $t -match '"\w*(password|access_?token|refresh_?token|client_?secret)"\s*:\s*"[^"]{4,}"')) { return $e.FullName }
         }
     }
     finally { $z.Dispose() }
